@@ -64,6 +64,13 @@ jobs:
           elif [ "${{ inputs.root_manager }}" = "ksunext" ]; then
             curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -
           fi
+          # Fix Bazel/Kleaf sandbox error by setting absolute KSU_SRC path
+          if [ -f "drivers/kernelsu/Kbuild" ]; then
+            KSU_ABS_PATH="$(pwd)/drivers/kernelsu"
+            echo "Patching Kbuild with KSU_SRC=$KSU_ABS_PATH"
+            sed -i "s|^\s*KSU_SRC\s*:=.*|KSU_SRC := $KSU_ABS_PATH|g" drivers/kernelsu/Kbuild
+            grep -q "KSU_SRC :=" drivers/kernelsu/Kbuild || sed -i "1i KSU_SRC := $KSU_ABS_PATH" drivers/kernelsu/Kbuild
+          fi
 
       - name: Set Sukuna Branding
         run: |
