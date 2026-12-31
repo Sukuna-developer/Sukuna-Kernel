@@ -85,15 +85,28 @@ jobs:
           cd gki-kernel
           tools/bazel run --config=stamp --lto=thin //common:kernel_aarch64_dist -- --destdir=../out
 
+      # Step 9: Compiled kernel 'Image' ko lz4 se compress karke AnyKernel3 .zip mein pack karna
       - name: Package Flashable Zip (AnyKernel3)
         run: |
+          # osm0sis ka official AnyKernel3 template download karna
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+          # Aapki updated anykernel.sh file ko copy karna
           cp anykernel/anykernel.sh AnyKernel3/anykernel.sh
-          cp out/Image AnyKernel3/Image
+          # Error 137 (Killed) se bachne ke liye raw Image ki jagah Image.lz4 banana
+          if [ -f "out/Image.lz4" ]; then
+            cp out/Image.lz4 AnyKernel3/Image.lz4
+          else
+            # Agar Kleaf ne sirf raw Image di hai toh use lz4 legacy format mein compress karna
+            lz4 -l -12 --favor-decSpeed out/Image AnyKernel3/Image.lz4
+          fi
           cd AnyKernel3
+          # Zip ka naam banana
           ZIP_NAME="Sukuna-X6870-6.1-${{ inputs.root_manager }}-$(date +%Y%m%d).zip"
+          # Faltu git/readme files chhodkar baaki sabko .zip mein compress karna
           zip -r9 "../$ZIP_NAME" * -x .git README.md *placeholder
+          # Zip ke naam ko agle step ke liye save karna
           echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
+
 
       - name: Upload Flashable Zip Artifact
         uses: actions/upload-artifact@v4
