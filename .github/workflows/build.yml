@@ -4,19 +4,26 @@ on:
   workflow_dispatch:
     inputs:
       root_manager:
-        description: 'Root Manager'
+        description: 'Root Manager chuno'
         required: true
         default: 'resukisu'
         type: choice
         options:
           - resukisu
           - ksunext
+          - finasu
           - none
-      custom_name:
-        description: 'Kernel Local Version Name'
+      enable_susfs:
+        description: 'SUSFS (Root Hiding) add karein?'
         required: true
-        default: 'Sukuna'
+        default: true
+        type: boolean
+      custom_name:
+        description: 'Kernel ka naam (Localversion)'
+        required: true
+        default: '-Sukuna'
         type: string
+
 
 permissions:
   contents: read
