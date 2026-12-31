@@ -24,10 +24,6 @@ on:
         default: '-Sukuna'
         type: string
 
-
-permissions:
-  contents: read
-
 jobs:
   build:
     name: Build Sukuna GKI 6.1
@@ -51,10 +47,10 @@ jobs:
 
       - name: Install Google Repo Tool
         run: |
-          mkdir -p ~/.bin
-          curl -s https://storage.googleapis.com/git-repo-downloads/repo > ~/.bin/repo
-          chmod a+x ~/.bin/repo
-          echo "$HOME/.bin" >> $GITHUB_PATH
+          mkdir -p ~/bin
+          curl -s https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
+          chmod a+x ~/bin/repo
+          echo "$HOME/bin" >> $GITHUB_PATH
 
       - name: Sync Android 14 GKI 6.1 Kernel Source
         run: |
@@ -70,7 +66,11 @@ jobs:
             curl -LSs "https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/main/kernel/setup.sh" | bash -
           elif [ "${{ inputs.root_manager }}" = "ksunext" ]; then
             curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -
+          elif [ "${{ inputs.root_manager }}" = "finasu" ]; then
+            curl -LSs "https://raw.githubusercontent.com/Yuki-Fina/FinaSU/main/kernel/setup.sh" | bash - || \
+            curl -LSs "https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/main/kernel/setup.sh" | bash -
           fi
+
           # Fix Bazel/Kleaf sandbox error by setting absolute KSU_SRC path
           if [ -f "drivers/kernelsu/Kbuild" ]; then
             KSU_ABS_PATH="$(pwd)/drivers/kernelsu"
@@ -79,21 +79,17 @@ jobs:
             grep -q "KSU_SRC :=" drivers/kernelsu/Kbuild || sed -i "1i KSU_SRC := $KSU_ABS_PATH" drivers/kernelsu/Kbuild
           fi
 
-                - name: Setup SUSFS (Root Hiding)
+      - name: Setup SUSFS (Root Hiding)
         if: ${{ inputs.enable_susfs == true && inputs.root_manager != 'none' }}
         run: |
           cd gki-kernel/common
-          # simonpunk ka official susfs4ksu repo clone karna (android14-6.1 branch)
           git clone --depth=1 -b gki-android14-6.1 https://gitlab.com/simonpunk/susfs4ksu.git susfs4ksu
 
-          # Kernel mein SUSFS files copy karna
           cp susfs4ksu/kernel_patches/fs/* fs/
           cp susfs4ksu/kernel_patches/include/linux/* include/linux/
 
-          # Main GKI 6.1 SUSFS patch apply karna
           patch -p1 < susfs4ksu/kernel_patches/50_add_susfs_in_gki-android14-6.1.patch || true
 
-          # Kernel config mein SUSFS flags enable karna
           DEFCONFIG="arch/arm64/configs/gki_defconfig"
           echo "CONFIG_KSU_SUSFS=y" >> "$DEFCONFIG"
           echo "CONFIG_KSU_SUSFS_SUS_PATH=y" >> "$DEFCONFIG"
@@ -106,45 +102,34 @@ jobs:
           echo "CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y" >> "$DEFCONFIG"
           echo "CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y" >> "$DEFCONFIG"
 
-          # Cleanup temporary folder
           rm -rf susfs4ksu
-
 
       - name: Set Sukuna Branding
         run: |
           DEFCONFIG="gki-kernel/common/arch/arm64/configs/gki_defconfig"
           sed -i '/^CONFIG_LOCALVERSION=/d' "$DEFCONFIG"
-          echo "CONFIG_LOCALVERSION=\"-${{ inputs.custom_name }}\"" >> "$DEFCONFIG"
+          echo "CONFIG_LOCALVERSION=\"${{ inputs.custom_name }}\"" >> "$DEFCONFIG"
           echo "CONFIG_LOCALVERSION_AUTO=n" >> "$DEFCONFIG"
-          echo 'POST_DEFCONFIG_CMDS="true"' >> gki-kernel/common/build.config.gki.aarch64
+          echo "POST_DEFCONFIG_CMDS=\"true\"" >> gki-kernel/common/build.config.gki.aarch64
 
       - name: Build Kernel with Kleaf
         run: |
           cd gki-kernel
           tools/bazel run --config=stamp --lto=thin //common:kernel_aarch64_dist -- --destdir=../out
 
-      # Step 9: Compiled kernel 'Image' ko lz4 se compress karke AnyKernel3 .zip mein pack karna
       - name: Package Flashable Zip (AnyKernel3)
         run: |
-          # osm0sis ka official AnyKernel3 template download karna
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
-          # Aapki updated anykernel.sh file ko copy karna
           cp anykernel/anykernel.sh AnyKernel3/anykernel.sh
-          # Error 137 (Killed) se bachne ke liye raw Image ki jagah Image.lz4 banana
           if [ -f "out/Image.lz4" ]; then
             cp out/Image.lz4 AnyKernel3/Image.lz4
           else
-            # Agar Kleaf ne sirf raw Image di hai toh use lz4 legacy format mein compress karna
             lz4 -l -12 --favor-decSpeed out/Image AnyKernel3/Image.lz4
           fi
           cd AnyKernel3
-          # Zip ka naam banana
           ZIP_NAME="Sukuna-X6870-6.1-${{ inputs.root_manager }}-$(date +%Y%m%d).zip"
-          # Faltu git/readme files chhodkar baaki sabko .zip mein compress karna
           zip -r9 "../$ZIP_NAME" * -x .git README.md *placeholder
-          # Zip ke naam ko agle step ke liye save karna
           echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
-
 
       - name: Upload Flashable Zip Artifact
         uses: actions/upload-artifact@v4
