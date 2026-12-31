@@ -67,7 +67,7 @@ jobs:
           elif [ "${{ inputs.root_manager }}" = "ksunext" ]; then
             curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -
           elif [ "${{ inputs.root_manager }}" = "finasu" ]; then
-            # LyraVoid/FinaSU official setup script (default dev branch)
+            # LyraVoid/FinaSU ka official setup.sh (no fallback)
             curl -LSs "https://raw.githubusercontent.com/LyraVoid/FinaSU/master/kernel/setup.sh" | sh -
             echo "CONFIG_KSU=y" >> arch/arm64/configs/gki_defconfig
           fi
@@ -125,6 +125,7 @@ jobs:
           if [ -f "out/Image.lz4" ]; then
             cp out/Image.lz4 AnyKernel3/Image.lz4
           else
+            # Error 137 se bachne ke liye raw Image ko lz4 legacy format mein compress karna
             lz4 -l -12 --favor-decSpeed out/Image AnyKernel3/Image.lz4
           fi
           cd AnyKernel3
