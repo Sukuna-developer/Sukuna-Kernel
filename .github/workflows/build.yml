@@ -120,18 +120,25 @@ jobs:
 
       - name: Package Flashable Zip (AnyKernel3)
         run: |
-          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
-          cp anykernel/anykernel.sh AnyKernel3/anykernel.sh
+          # Working gki-2.0 base (sirf tools/ aur ak3-core.sh ke liye)
+          git clone --depth=1 -b gki-2.0 https://github.com/Andrews571/AnyKernel3-SAGA.git AnyKernel3
+
+          # SAGA ka naam hata kar Sukuna branding lagana
+          sed -i 's/SAGA/Sukuna/g' AnyKernel3/anykernel.sh || true
+          echo "Sukuna Kernel (6.1 LTS) by sukunakai" > AnyKernel3/banner
+
+          # Error 137 se bachne ke liye Image.lz4 pack karna
           if [ -f "out/Image.lz4" ]; then
             cp out/Image.lz4 AnyKernel3/Image.lz4
           else
-            # Error 137 se bachne ke liye raw Image ko lz4 legacy format mein compress karna
             lz4 -l -12 --favor-decSpeed out/Image AnyKernel3/Image.lz4
           fi
+
           cd AnyKernel3
           ZIP_NAME="Sukuna-X6870-6.1-${{ inputs.root_manager }}-$(date +%Y%m%d).zip"
-          zip -r9 "../$ZIP_NAME" * -x .git README.md *placeholder
+          zip -r9 "../$ZIP_NAME" . -x "*.git*" -x "*.github*" -x "*.md" -x "LICENSE"
           echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
+
 
       - name: Upload Flashable Zip Artifact
         uses: actions/upload-artifact@v4
