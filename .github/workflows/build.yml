@@ -6,12 +6,12 @@ on:
       root_manager:
         description: 'Root Manager chuno'
         required: true
-        default: 'resukisu'
+        default: 'finasu'
         type: choice
         options:
+          - finasu
           - resukisu
           - ksunext
-          - finasu
           - none
       enable_susfs:
         description: 'SUSFS (Root Hiding) add karein?'
@@ -67,8 +67,9 @@ jobs:
           elif [ "${{ inputs.root_manager }}" = "ksunext" ]; then
             curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -
           elif [ "${{ inputs.root_manager }}" = "finasu" ]; then
-            curl -LSs "https://raw.githubusercontent.com/Yuki-Fina/FinaSU/main/kernel/setup.sh" | bash - || \
-            curl -LSs "https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/main/kernel/setup.sh" | bash -
+            # LyraVoid/FinaSU official setup script (default dev branch)
+            curl -LSs "https://raw.githubusercontent.com/LyraVoid/FinaSU/master/kernel/setup.sh" | sh -
+            echo "CONFIG_KSU=y" >> arch/arm64/configs/gki_defconfig
           fi
 
           # Fix Bazel/Kleaf sandbox error by setting absolute KSU_SRC path
