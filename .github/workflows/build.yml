@@ -166,10 +166,15 @@ jobs:
         if: inputs.lto_mode == 'full'
         run: |
           set -euo pipefail
-          sudo fallocate -l 16G /swapfile
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile
-          sudo swapon /swapfile
+          if sudo swapon --show=NAME --noheadings | grep -Fxq /swapfile_lto; then
+            sudo swapoff /swapfile_lto
+          fi
+          sudo rm -f /swapfile_lto
+          df -h
+          sudo fallocate -l 16G /swapfile_lto && \
+            sudo chmod 600 /swapfile_lto && \
+            sudo mkswap /swapfile_lto && \
+            sudo swapon /swapfile_lto
           free -h
 
       - name: Validate inputs and install host dependencies
