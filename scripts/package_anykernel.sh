@@ -4,6 +4,7 @@ source "$(dirname "$0")/common.sh"
 
 KERNEL_NAME="${KERNEL_NAME:-Sukuna}"
 ROOT_MANAGER="${ROOT_MANAGER:-finasu}"
+SUSFS_TAG="${SUSFS_TAG:-nosusfs}"
 LTO_MODE="${LTO_MODE:-full}"
 anykernel_dir="$BUILDER_ROOT/AnyKernel3"
 image="$KERNEL_OUTPUT/arch/arm64/boot/Image"
@@ -48,7 +49,7 @@ else
   lz4 -l -12 --favor-decSpeed "$image" "$anykernel_dir/Image.lz4"
 fi
 
-zip_name="${KERNEL_NAME}-X6870-6.1-${ROOT_MANAGER}-${LTO_MODE}-$(date +%Y%m%d).zip"
+zip_name="${KERNEL_NAME}-X6870-6.1-${ROOT_MANAGER}-${SUSFS_TAG}-${LTO_MODE}-$(date +%Y%m%d).zip"
 (cd "$anykernel_dir" && zip -qr9 "$BUILDER_ROOT/$zip_name" . \
   -x '*.git*' '*.github*' '*.md' 'LICENSE')
 if [[ -n "${GITHUB_ENV:-}" ]]; then

@@ -1,65 +1,76 @@
 # Sukuna-Kernel
 
-Modular direct-`make` builder for an Android 14 GKI 6.1 kernel targeting the
-Infinix Note 50s 5G+ (X6870), MediaTek Dimensity 7300 Ultimate / MT6878.
+Modular Android 14 GKI 6.1 LTS builder for the Infinix Note 50s 5G+
+(X6870, MediaTek MT6878). Each selected root-manager/SUSFS combination is built
+in its own GitHub Actions matrix job and uploaded as a separate flashable
+AnyKernel3 ZIP artifact.
 
-The workflow builds the common GKI kernel with LLVM and packages the resulting
-kernel image as an AnyKernel3 flashable ZIP. It does not include Infinix's
-proprietary `vendor_dlkm` modules or device firmware.
+The workflow builds the common GKI kernel and packages its kernel image. It does
+not include Infinix's proprietary `vendor_dlkm` modules or device firmware.
 
-## Build
+## Run a build
 
-Open **Actions → Sukuna Kernel Build → Run workflow** and select the toolchain,
-root manager, LTO mode, and optional features. The defaults use Neutron Clang,
-FinaSU v2.3.0, full LTO, and keep SUSFS and BORE disabled. `aosp-clang` is
-available when the synced source checkout contains an AOSP Clang prebuilt.
+Open **Actions → Sukuna Kernel Build → Run workflow** and select the desired
+variants. The default uses Neutron Clang, FinaSU v2.3.0, full LTO, and no SUSFS.
+Full LTO jobs free runner disk space and create a 16 GB swapfile before
+compilation. `dwarves` is installed and `pahole --version` is checked before
+building, while BTF remains enabled.
 
-The workflow syncs `common-android14-6.1-lts`, installs the selected LLVM
-toolchain, applies compatible optional patches, merges config fragments, then
-runs `make ARCH=arm64 LLVM=1 LLVM_IAS=1` from `gki-kernel/common`. Build output
-is uploaded as a ZIP artifact named for the selected kernel.
+The `root_manager` input accepts `all`, `finasu`, `kernelsu`, `kernelsu-next`,
+`kowx712-ksu`, `resukisu`, or `none`. `susfs_mode` accepts `off`, `on`, or
+`both`. `both` builds separate `nosusfs` and `susfs` variants for each
+root-manager selection; `none` is built without SUSFS because SUSFS requires a
+root-manager integration.
 
-## Configuration options
+Other inputs select LTO (`full`, `thin`, or `none`), compiler (`neutron-clang`
+or `aosp-clang`), gaming tweaks, BORE, ZRAM compressor (`lz4` or `zstd`), MGLRU,
+WireGuard, and NTFS3/exFAT support. Each successful job uploads its own artifact
+and ZIP named:
 
-| Workflow input | Choices / behavior |
-| --- | --- |
-| `kernel_name` | Branding in AnyKernel3's banner, installer text, and ZIP filename |
-| `root_manager` | `finasu`, `resukisu`, `kernelsu-next`, or `none` |
-| `enable_susfs` | Apply SUSFS only when its patch cleanly applies |
-| `lto_mode` | `full`, `thin`, or `none` |
-| `compiler_toolchain` | `neutron-clang` or `aosp-clang` |
-| `enable_gaming_tweaks` | Performance optimization and BBR/FQ networking options |
-| `enable_bore_scheduler` | Apply the optional BORE scheduler patch (off by default) |
-| `zram_compressor` | Default compressor: `lz4` or `zstd` |
-| `enable_mglru` | Enable multi-generation LRU |
-| `enable_wireguard` | Enable WireGuard |
-| `enable_usb_storage_fs` | Enable NTFS3 and exFAT |
+```text
+${KERNEL_NAME}-X6870-6.1-${ROOT_MANAGER}-${SUSFS_TAG}-${LTO_MODE}
+${KERNEL_NAME}-X6870-6.1-${ROOT_MANAGER}-${SUSFS_TAG}-${LTO_MODE}-YYYYMMDD.zip
+```
 
-Configuration fragments live in `configs/`; build orchestration is split into
-the scripts under `scripts/`. Patch application uses a zero-fuzz dry run and
-skips incompatible optional patches with a warning.
+For example, `Sukuna-X6870-6.1-finasu-nosusfs-full` is a distinct artifact from
+`Sukuna-X6870-6.1-finasu-susfs-full`. SUSFS and BORE are opt-in patches: each is
+dry-run tested with fuzz allowance before application. An incompatible patch
+logs a warning and the build continues with the stock feature disabled.
 
-## Compatibility notes
+## Flashing
 
-The base fragment preserves `CONFIG_MODVERSIONS=y`, `CONFIG_HZ_250=y`,
-`CONFIG_HZ=250`, and `CONFIG_MODULES=y`. The build does not put kernel branding
-in `CONFIG_LOCALVERSION`; branding is applied only to the AnyKernel3 package.
-It also suppresses SCM `-dirty` suffixes in the build tree. These choices aim
-to preserve the GKI release/KMI identity expected by external vendor modules,
-but do not guarantee compatibility: validate Bluetooth, Wi-Fi, hotspot, and
-other `vendor_dlkm` modules on the target firmware before daily use.
-
-SUSFS and BORE modify kernel sources and are opt-in. SUSFS is skipped when its
-patch is incompatible with the selected GKI revision. Root-manager support
-changes kernel behavior and should be used only on devices you own or
-administer. The output ZIP is intended for recovery/AnyKernel3 installation;
-keep a known-good boot image and recovery method before flashing.
+Download the artifact for the exact root-manager/SUSFS/LTO variant you intend
+to use, transfer its ZIP to the device, and flash it using a compatible custom
+recovery or the device's established AnyKernel3 installation method. Back up
+the current boot image and verify a recovery/restore path before flashing.
+Do not flash a ZIP built for another device or variant. The package does not
+replace proprietary vendor modules or firmware; validate Bluetooth, Wi-Fi,
+hotspot, and other device functionality after installation.
 
 ## Repository layout
 
 ```text
-.github/workflows/build.yml   workflow inputs and build stages
-configs/                      modular kernel config fragments
-patches/                      optional local patches
-scripts/                      toolchain, root, patch, config, and package steps
+.github/workflows/build.yml   workflow inputs, variant matrix, build and upload
+configs/                      shared X6870, gaming, ZRAM, MGLRU, network fragments
+patches/.gitkeep              optional local patch directory
+root_managers/
+  finasu/                      FinaSU setup and config (v2.3.0)
+  kernelsu/                    upstream KernelSU setup and config
+  kernelsu-next/               KernelSU Next setup and config
+  kowx712-ksu/                 KOWX712 KernelSU setup and config
+  resukisu/                    ReSukiSU setup and config
+scripts/                       toolchain, orchestration, config and packaging
+susfs/                         isolated SUSFS patcher and kernel config fragment
 ```
+
+Each root-manager folder owns its setup script and manager-specific Kconfig
+fragment. The SUSFS patcher is isolated under `susfs/`; BORE patching is
+implemented in `scripts/apply_bore.sh`. The shared X6870 fragment enforces
+`CONFIG_MODVERSIONS=y`, `CONFIG_HZ_250=y`, `CONFIG_HZ=250`, and
+`CONFIG_MODULES=y`. `UTS_RELEASE` is not branded with `-Sukuna` or `-dirty`;
+branding is limited to the AnyKernel3 banner/installer and ZIP filename.
+
+FinaSU builds pass the v2.3.0 expected size, hash, and preinit flags to kernel
+`make`. Its config fragment also requests `CONFIG_HEADERS_INSTALL=y`; kernel
+header installation itself is a Make target (`headers_install`), not a standard
+Linux Kconfig symbol, so the kernel may discard that unknown config entry.

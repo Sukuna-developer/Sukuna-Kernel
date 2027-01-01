@@ -14,15 +14,22 @@ on:
         required: true
         default: finasu
         options:
+          - all
           - finasu
-          - resukisu
+          - kernelsu
           - kernelsu-next
+          - kowx712-ksu
+          - resukisu
           - none
-      enable_susfs:
-        type: boolean
-        description: Apply SUSFS when compatible with the source tree
+      susfs_mode:
+        type: choice
+        description: Build without SUSFS, with SUSFS, or both variants
         required: true
-        default: false
+        default: off
+        options:
+          - off
+          - on
+          - both
       lto_mode:
         type: choice
         description: Link-time optimization
@@ -82,14 +89,60 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  prepare:
+    name: Prepare build variants
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.variants.outputs.matrix }}
+    steps:
+      - name: Expand selected root managers and SUSFS modes
+        id: variants
+        env:
+          ROOT_MANAGER: ${{ inputs.root_manager }}
+          SUSFS_MODE: ${{ inputs.susfs_mode }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          import os
+
+          managers = [
+              "finasu",
+              "kernelsu",
+              "kernelsu-next",
+              "kowx712-ksu",
+              "resukisu",
+              "none",
+          ]
+          selected = managers if os.environ["ROOT_MANAGER"] == "all" else [os.environ["ROOT_MANAGER"]]
+          modes = {
+              "off": [False],
+              "on": [True],
+              "both": [False, True],
+          }[os.environ["SUSFS_MODE"]]
+          include = []
+          for manager in selected:
+              for enabled in (modes if manager != "none" else [False]):
+                  include.append({
+                      "root_manager": manager,
+                      "susfs_mode": "on" if enabled else "off",
+                      "susfs_tag": "susfs" if enabled else "nosusfs",
+                  })
+          print("matrix=" + json.dumps({"include": include}, separators=(",", ":")))
+          PY
+
   build:
-    name: Build Android 14 GKI 6.1 for X6870
+    name: Build ${{ matrix.root_manager }}-${{ matrix.susfs_tag }}
+    needs: prepare
     runs-on: ubuntu-24.04
     timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     env:
       KERNEL_NAME: ${{ inputs.kernel_name }}
-      ROOT_MANAGER: ${{ inputs.root_manager }}
-      ENABLE_SUSFS: ${{ inputs.enable_susfs }}
+      ROOT_MANAGER: ${{ matrix.root_manager }}
+      ENABLE_SUSFS: ${{ matrix.susfs_mode == 'on' }}
+      SUSFS_TAG: ${{ matrix.susfs_tag }}
       LTO_MODE: ${{ inputs.lto_mode }}
       COMPILER_TOOLCHAIN: ${{ inputs.compiler_toolchain }}
       ENABLE_GAMING_TWEAKS: ${{ inputs.enable_gaming_tweaks }}
@@ -101,6 +154,23 @@ jobs:
     steps:
       - name: Checkout builder
         uses: actions/checkout@v4
+
+      - name: Free disk space for full LTO
+        if: inputs.lto_mode == 'full'
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Create swap space for full LTO
+        if: inputs.lto_mode == 'full'
+        run: |
+          set -euo pipefail
+          sudo fallocate -l 16G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -h
 
       - name: Validate inputs and install host dependencies
         run: |
@@ -165,6 +235,6 @@ jobs:
       - name: Upload flashable zip
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.kernel_name }}-X6870-6.1
+          name: ${{ inputs.kernel_name }}-X6870-6.1-${{ matrix.root_manager }}-${{ matrix.susfs_tag }}-${{ inputs.lto_mode }}
           path: ${{ env.ZIP_NAME }}
           if-no-files-found: error

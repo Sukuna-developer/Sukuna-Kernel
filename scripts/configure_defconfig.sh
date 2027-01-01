@@ -70,33 +70,16 @@ else
     exit 1
   }
   cat "$ROOT_CONFIG" >> "$selection"
-  if [[ "${ROOT_MANAGER:-finasu}" == "finasu" ]]; then
-    printf '%s\n' \
-      'CONFIG_KSU=y' \
-      'CONFIG_KPROBES=y' \
-      'CONFIG_EXT4_FS=y' >> "$selection"
-  fi
 fi
 
-if [[ -f "$PATCH_STATE/susfs" ]]; then
-  cat >> "$selection" <<'EOF'
-CONFIG_KSU_SUSFS=y
-CONFIG_KSU_SUSFS_SUS_PATH=y
-CONFIG_KSU_SUSFS_SUS_MOUNT=y
-CONFIG_KSU_SUSFS_SUS_KSTAT=y
-CONFIG_KSU_SUSFS_SUS_OVERLAYFS=y
-CONFIG_KSU_SUSFS_TRY_UMOUNT=y
-CONFIG_KSU_SUSFS_SPOOF_UNAME=y
-CONFIG_KSU_SUSFS_ENABLE_LOG=y
-CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
-CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
-EOF
+if [[ "${SUSFS_APPLIED:-false}" == "true" && -f "$PATCH_STATE/susfs" ]]; then
+  cat "$BUILDER_ROOT/susfs/susfs.config" >> "$selection"
 else
   printf '%s\n' \
     'CONFIG_KSU_SUSFS=n' \
     'CONFIG_KSU_HOOK_SUSFS_INLINE=n' >> "$selection"
 fi
-if [[ -f "$PATCH_STATE/bore" ]]; then
+if [[ "${BORE_APPLIED:-false}" == "true" && -f "$PATCH_STATE/bore" ]]; then
   printf 'CONFIG_SCHED_BORE=y\n' >> "$selection"
 else
   printf 'CONFIG_SCHED_BORE=n\n' >> "$selection"
