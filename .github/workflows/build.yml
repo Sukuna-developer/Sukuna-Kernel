@@ -111,8 +111,9 @@ jobs:
           }
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bc bison build-essential curl flex git libelf-dev libncurses-dev \
+            bc bison build-essential curl dwarves flex git libelf-dev libncurses-dev \
             libssl-dev lz4 python3 rsync unzip wget zip zstd
+          pahole --version
 
       - name: Install repo tool
         run: |
@@ -148,8 +149,15 @@ jobs:
           set -euo pipefail
           source scripts/common.sh
           cd "$KERNEL_SOURCE"
-          make -j"$(nproc --all)" O="$KERNEL_OUTPUT" ARCH=arm64 \
-            LLVM=1 LLVM_IAS=1 Image
+          make_args=(-j"$(nproc --all)" O="$KERNEL_OUTPUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 Image)
+          if [[ "$ROOT_MANAGER" == "finasu" ]]; then
+            make_args+=(
+              KSU_EXPECTED_SIZE=0x02cc
+              KSU_EXPECTED_HASH=2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458
+              KSU_REQUIRE_PREINIT=1
+            )
+          fi
+          make "${make_args[@]}"
 
       - name: Package AnyKernel3 zip
         run: scripts/package_anykernel.sh

@@ -60,13 +60,22 @@ if [[ "${ENABLE_USB_STORAGE_FS:-false}" != "true" ]]; then
   printf '%s\n' 'CONFIG_NTFS3_FS=n' 'CONFIG_EXFAT_FS=n' >> "$selection"
 fi
 if [[ "${ROOT_MANAGER:-finasu}" == "none" ]]; then
-  printf '%s\n' 'CONFIG_KSU=n' 'CONFIG_KSU_SUSFS=n' >> "$selection"
+  printf '%s\n' \
+    'CONFIG_KSU=n' \
+    'CONFIG_KSU_SUSFS=n' \
+    'CONFIG_KSU_HOOK_SUSFS_INLINE=n' >> "$selection"
 else
   [[ -f "$ROOT_CONFIG" ]] || {
     echo "::error::Root manager config fragment is missing: $ROOT_CONFIG"
     exit 1
   }
   cat "$ROOT_CONFIG" >> "$selection"
+  if [[ "${ROOT_MANAGER:-finasu}" == "finasu" ]]; then
+    printf '%s\n' \
+      'CONFIG_KSU=y' \
+      'CONFIG_KPROBES=y' \
+      'CONFIG_EXT4_FS=y' >> "$selection"
+  fi
 fi
 
 if [[ -f "$PATCH_STATE/susfs" ]]; then
@@ -83,7 +92,9 @@ CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
 CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
 EOF
 else
-  printf 'CONFIG_KSU_SUSFS=n\n' >> "$selection"
+  printf '%s\n' \
+    'CONFIG_KSU_SUSFS=n' \
+    'CONFIG_KSU_HOOK_SUSFS_INLINE=n' >> "$selection"
 fi
 if [[ -f "$PATCH_STATE/bore" ]]; then
   printf 'CONFIG_SCHED_BORE=y\n' >> "$selection"
@@ -122,10 +133,22 @@ for required in CONFIG_MODVERSIONS=y CONFIG_HZ_250=y CONFIG_HZ=250 CONFIG_MODULE
     exit 1
   }
 done
+grep -Fxq 'CONFIG_DEBUG_INFO_BTF=y' "$config" || {
+  echo "::error::CONFIG_DEBUG_INFO_BTF=y is required for the X6870 build."
+  exit 1
+}
 if [[ "${ROOT_MANAGER:-finasu}" != "none" ]]; then
   for required in CONFIG_KSU=y CONFIG_KPROBES=y CONFIG_HAVE_KPROBES=y CONFIG_KPROBE_EVENTS=y; do
     grep -Fxq "$required" "$config" || {
       echo "::error::Required root/Kprobes option was not retained: $required"
+      exit 1
+    }
+  done
+fi
+if [[ "${ROOT_MANAGER:-finasu}" == "finasu" ]]; then
+  for required in CONFIG_KSU=y CONFIG_KPROBES=y CONFIG_EXT4_FS=y; do
+    grep -Fxq "$required" "$config" || {
+      echo "::error::Required FinaSU option was not retained: $required"
       exit 1
     }
   done
