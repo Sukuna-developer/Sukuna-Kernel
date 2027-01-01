@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source "$(dirname "$0")/../scripts/common.sh"
+enter_kernel_source
 
 export SUSFS_APPLIED=false
 rm -f "$PATCH_STATE/susfs"
@@ -21,7 +22,6 @@ susfs_patch="$susfs_dir/kernel_patches/50_add_susfs_in_gki-android14-6.1.patch"
   exit 0
 }
 
-cd "$KERNEL_SOURCE"
 if ! patch --dry-run --batch --forward --fuzz=3 -p1 < "$susfs_patch"; then
   echo "::warning::SUSFS patch is incompatible; continuing with the clean kernel tree."
   rm -rf "$susfs_dir"

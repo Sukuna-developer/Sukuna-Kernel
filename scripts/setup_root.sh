@@ -4,6 +4,7 @@ source "$(dirname "$0")/common.sh"
 
 ROOT_MANAGER="${ROOT_MANAGER:-finasu}"
 mkdir -p "$(dirname "$ROOT_CONFIG")"
+enter_kernel_source
 manager_dir="$BUILDER_ROOT/root_managers/$ROOT_MANAGER"
 manager_config="$manager_dir/$ROOT_MANAGER.config"
 if [[ "$ROOT_MANAGER" == "none" ]]; then

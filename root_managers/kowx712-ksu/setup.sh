@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source "$(dirname "$0")/../../scripts/common.sh"
+enter_kernel_source
 
 setup_script="$RUNNER_TEMP/kowx712-ksu-setup.sh"
 curl -fsSL https://raw.githubusercontent.com/KOWX712/KernelSU/main/kernel/setup.sh \

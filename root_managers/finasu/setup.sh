@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source "$(dirname "$0")/../../scripts/common.sh"
+enter_kernel_source
 
 setup_script="$RUNNER_TEMP/finasu-setup.sh"
 curl -fsSL https://raw.githubusercontent.com/LyraVoid/FinaSU/v2.3.0/kernel/setup.sh \
