@@ -25,11 +25,11 @@ on:
         type: choice
         description: Build without SUSFS, with SUSFS, or both variants
         required: true
-        default: off
+        default: 'off'
         options:
-          - off
-          - on
-          - both
+          - 'off'
+          - 'on'
+          - 'both'
       lto_mode:
         type: choice
         description: Link-time optimization
@@ -114,11 +114,16 @@ jobs:
               "none",
           ]
           selected = managers if os.environ["ROOT_MANAGER"] == "all" else [os.environ["ROOT_MANAGER"]]
-          modes = {
+          susfs_mode = os.environ["SUSFS_MODE"].strip().lower()
+          susfs_mode = {"true": "on", "false": "off"}.get(susfs_mode, susfs_mode)
+          modes_by_selection = {
               "off": [False],
               "on": [True],
               "both": [False, True],
-          }[os.environ["SUSFS_MODE"]]
+          }
+          if susfs_mode not in modes_by_selection:
+              raise SystemExit(f"Unsupported SUSFS_MODE: {susfs_mode}")
+          modes = modes_by_selection[susfs_mode]
           include = []
           for manager in selected:
               for enabled in (modes if manager != "none" else [False]):
