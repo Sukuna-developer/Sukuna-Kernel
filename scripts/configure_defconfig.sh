@@ -4,9 +4,11 @@ source "$(dirname "$0")/common.sh"
 
 LTO_MODE="${LTO_MODE:-full}"
 ZRAM_COMPRESSOR="${ZRAM_COMPRESSOR:-lz4}"
+TICK_RATE="${TICK_RATE:-250}"
+ADDON_PROFILE="${ADDON_PROFILE:-KMI_Safe}"
 selection="$RUNNER_TEMP/sukuna-selection.config"
 mkdir -p "$KERNEL_OUTPUT"
-cd "$KERNEL_SOURCE"
+enter_kernel_source
 printf '%s\n' \
   'CONFIG_TCP_CONG_HTCP=n' \
   'CONFIG_TCP_CONG_BIC=n' \
@@ -28,6 +30,19 @@ case "$LTO_MODE" in
     ;;
 esac
 
+case "$TICK_RATE" in
+  100|250|500|1000)
+    printf 'CONFIG_HZ_%s=y\nCONFIG_HZ=%s\n' "$TICK_RATE" "$TICK_RATE" >> "$selection"
+    for hz in 100 250 500 1000; do
+      [[ "$hz" == "$TICK_RATE" ]] || printf 'CONFIG_HZ_%s=n\n' "$hz" >> "$selection"
+    done
+    ;;
+  *)
+    echo "::error::Unsupported TICK_RATE: $TICK_RATE"
+    exit 1
+    ;;
+esac
+
 case "$ZRAM_COMPRESSOR" in
   lz4)
     printf '%s\n' 'CONFIG_ZRAM_DEF_COMP_LZ4=y' 'CONFIG_ZRAM_DEF_COMP_ZSTD=n' >> "$selection"
@@ -41,9 +56,19 @@ case "$ZRAM_COMPRESSOR" in
     ;;
 esac
 
-if [[ "${ENABLE_GAMING_TWEAKS:-true}" != "true" ]]; then
+if [[ "$ADDON_PROFILE" == "KMI_Safe" ]]; then
+  :
+elif [[ "$ADDON_PROFILE" == "Gaming_Performance" ]]; then
+  printf 'CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y\n' >> "$selection"
+elif [[ "$ADDON_PROFILE" == "Experimental" ]]; then
+  printf 'CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y\n' >> "$selection"
+else
+  echo "::error::Unsupported ADDON_PROFILE: $ADDON_PROFILE"
+  exit 1
+fi
+
+if [[ ! -f "$PATCH_STATE/bbr" && "$ADDON_PROFILE" == "KMI_Safe" ]]; then
   cat >> "$selection" <<'EOF'
-CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=n
 CONFIG_TCP_CONG_BBR=n
 CONFIG_DEFAULT_BBR=n
 CONFIG_NET_SCH_FQ_CODEL=n
@@ -59,7 +84,20 @@ fi
 if [[ "${ENABLE_USB_STORAGE_FS:-false}" != "true" ]]; then
   printf '%s\n' 'CONFIG_NTFS3_FS=n' 'CONFIG_EXFAT_FS=n' >> "$selection"
 fi
-if [[ "${ROOT_MANAGER:-finasu}" == "none" ]]; then
+if [[ "${ENABLE_DROIDSPACES:-true}" != "true" ]]; then
+  cat >> "$selection" <<'EOF'
+CONFIG_NAMESPACES=n
+CONFIG_UTS_NS=n
+CONFIG_IPC_NS=n
+CONFIG_PID_NS=n
+CONFIG_NET_NS=n
+CONFIG_CGROUPS=n
+CONFIG_SYSVIPC=n
+CONFIG_POSIX_MQUEUE=n
+CONFIG_TMPFS_POSIX_ACL=n
+EOF
+fi
+if [[ "${ROOT_MANAGER:-finasu}" == "vanilla" ]]; then
   printf '%s\n' \
     'CONFIG_KSU=n' \
     'CONFIG_KSU_SUSFS=n' \
@@ -79,10 +117,13 @@ else
     'CONFIG_KSU_SUSFS=n' \
     'CONFIG_KSU_HOOK_SUSFS_INLINE=n' >> "$selection"
 fi
-if [[ "${BORE_APPLIED:-false}" == "true" && -f "$PATCH_STATE/bore" ]]; then
-  printf 'CONFIG_SCHED_BORE=y\n' >> "$selection"
-else
-  printf 'CONFIG_SCHED_BORE=n\n' >> "$selection"
+for addon in bore adios rekernel zram_multicomp droidspaces; do
+  if [[ -f "$PATCH_STATE/$addon" && -f "$BUILDER_ROOT/addons/$addon/$addon.config" ]]; then
+    cat "$BUILDER_ROOT/addons/$addon/$addon.config" >> "$selection"
+  fi
+done
+if [[ -f "$PATCH_STATE/bbr" || "$ADDON_PROFILE" == "Gaming_Performance" ]]; then
+  cat "$BUILDER_ROOT/addons/bbr/bbr.config" >> "$selection"
 fi
 
 touch .scmversion
@@ -93,7 +134,7 @@ fragments=(
   "$selection"
   "$BUILDER_ROOT/configs/zram.config"
 )
-if [[ "${ENABLE_GAMING_TWEAKS:-true}" == "true" ]]; then
+if [[ "$ADDON_PROFILE" != "KMI_Safe" ]]; then
   fragments+=("$BUILDER_ROOT/configs/gaming.config")
 fi
 if [[ "${ENABLE_MGLRU:-true}" == "true" ]]; then
@@ -105,12 +146,15 @@ fi
 if [[ "${ENABLE_USB_STORAGE_FS:-false}" == "true" ]]; then
   fragments+=("$BUILDER_ROOT/configs/usb_fs.config")
 fi
+if [[ "${ENABLE_DROIDSPACES:-true}" == "true" ]]; then
+  fragments+=("$BUILDER_ROOT/configs/droidspaces.config")
+fi
 scripts/kconfig/merge_config.sh -m -O "$KERNEL_OUTPUT" \
   "$KERNEL_OUTPUT/.config" "${fragments[@]}"
 make O="$KERNEL_OUTPUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
 
 config="$KERNEL_OUTPUT/.config"
-for required in CONFIG_MODVERSIONS=y CONFIG_HZ_250=y CONFIG_HZ=250 CONFIG_MODULES=y; do
+for required in CONFIG_MODVERSIONS=y CONFIG_HZ_${TICK_RATE}=y CONFIG_HZ=$TICK_RATE CONFIG_MODULES=y; do
   grep -Fxq "$required" "$config" || {
     echo "::error::Required X6870 KMI option was not retained: $required"
     exit 1
@@ -120,7 +164,7 @@ grep -Fxq 'CONFIG_DEBUG_INFO_BTF=y' "$config" || {
   echo "::error::CONFIG_DEBUG_INFO_BTF=y is required for the X6870 build."
   exit 1
 }
-if [[ "${ROOT_MANAGER:-finasu}" != "none" ]]; then
+if [[ "${ROOT_MANAGER:-finasu}" != "vanilla" ]]; then
   for required in CONFIG_KSU=y CONFIG_KPROBES=y CONFIG_HAVE_KPROBES=y CONFIG_KPROBE_EVENTS=y; do
     grep -Fxq "$required" "$config" || {
       echo "::error::Required root/Kprobes option was not retained: $required"

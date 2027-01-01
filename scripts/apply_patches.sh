@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
+enter_kernel_source
 
 mkdir -p "$PATCH_STATE"
-rm -f "$PATCH_STATE/susfs" "$PATCH_STATE/bore" "$PATCH_STATE/applied"
-cd "$KERNEL_SOURCE"
+rm -f "$PATCH_STATE/susfs" "$PATCH_STATE/applied"
 
 apply_patch_file() {
   local patch_file="$1"
@@ -18,15 +18,13 @@ apply_patch_file() {
   return 1
 }
 
-if [[ "${ENABLE_SUSFS:-false}" == "true" && "${ROOT_MANAGER:-none}" != "none" ]]; then
+if [[ "${ENABLE_SUSFS:-false}" == "true" && "${ROOT_MANAGER:-vanilla}" != "vanilla" ]]; then
   "$BUILDER_ROOT/susfs/apply_susfs.sh"
 else
   if [[ -n "${GITHUB_ENV:-}" ]]; then
     printf 'SUSFS_APPLIED=false\n' >> "$GITHUB_ENV"
   fi
 fi
-
-"$BUILDER_ROOT/scripts/apply_bore.sh"
 
 for patch_file in "$BUILDER_ROOT"/patches/*.patch; do
   [[ -f "$patch_file" ]] || continue

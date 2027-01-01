@@ -7,7 +7,37 @@ on:
         type: string
         description: Kernel branding used in the package
         required: true
-        default: Sukuna
+        default: 'Sukuna'
+      compiler_toolchain:
+        type: choice
+        description: Clang toolchain
+        required: true
+        default: neutron-clang
+        options:
+          - neutron-clang
+          - aosp-clang
+          - greenforce-clang
+          - weebx-clang
+          - zyc-clang
+      lto_mode:
+        type: choice
+        description: Link-time optimization
+        required: true
+        default: thin
+        options:
+          - thin
+          - full
+          - none
+      tick_rate:
+        type: choice
+        description: Kernel timer frequency (250Hz is the X6870 KMI-safe default)
+        required: true
+        default: '250'
+        options:
+          - '250'
+          - '100'
+          - '500'
+          - '1000'
       root_manager:
         type: choice
         description: Root manager integration
@@ -20,7 +50,8 @@ on:
           - kernelsu-next
           - kowx712-ksu
           - resukisu
-          - none
+          - sukisu-ultra
+          - vanilla
       susfs_mode:
         type: choice
         description: Build without SUSFS, with SUSFS, or both variants
@@ -30,31 +61,33 @@ on:
           - 'off'
           - 'on'
           - 'both'
-      lto_mode:
+      addon_profile:
         type: choice
-        description: Link-time optimization
+        description: Base configuration profile
         required: true
-        default: full
+        default: KMI_Safe
         options:
-          - full
-          - thin
-          - none
-      compiler_toolchain:
-        type: choice
-        description: LLVM toolchain
-        required: true
-        default: neutron-clang
-        options:
-          - neutron-clang
-          - aosp-clang
-      enable_gaming_tweaks:
+          - KMI_Safe
+          - Gaming_Performance
+          - Experimental
+      enable_bore:
         type: boolean
-        description: Enable performance and network options
+        description: Apply BORE scheduler patch when compatible
         required: true
-        default: true
-      enable_bore_scheduler:
+        default: false
+      enable_adios:
         type: boolean
-        description: Apply the optional BORE scheduler patch
+        description: Apply local or configured ADIOS patch when compatible
+        required: true
+        default: false
+      enable_rekernel:
+        type: boolean
+        description: Apply local or configured Re:Kernel patch when compatible
+        required: true
+        default: false
+      enable_zram_multicomp:
+        type: boolean
+        description: Enable supported ZRAM multi-compressor options
         required: true
         default: false
       zram_compressor:
@@ -80,6 +113,25 @@ on:
         description: Enable NTFS3 and exFAT
         required: true
         default: false
+      enable_droidspaces:
+        type: boolean
+        description: Enable container/chroot namespaces and cgroups
+        required: true
+        default: true
+      run_mode:
+        type: choice
+        description: Build, validate configuration only, or publish a release
+        required: true
+        default: Build
+        options:
+          - Build
+          - Dry Run
+          - Release
+      changelog:
+        type: string
+        description: Optional release/Telegram changelog note
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -89,31 +141,48 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  prepare:
-    name: Prepare build variants
+  prepare-matrix:
+    name: Prepare and validate build variants
     runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.variants.outputs.matrix }}
     steps:
-      - name: Expand selected root managers and SUSFS modes
+      - name: Checkout builder
+        uses: actions/checkout@v4
+
+      - name: Validate addon modules and expand variants
         id: variants
         env:
           ROOT_MANAGER: ${{ inputs.root_manager }}
           SUSFS_MODE: ${{ inputs.susfs_mode }}
+          ADDON_PROFILE: ${{ inputs.addon_profile }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json
           import os
+          import pathlib
 
+          root = pathlib.Path(".")
           managers = [
-              "finasu",
-              "kernelsu",
-              "kernelsu-next",
-              "kowx712-ksu",
-              "resukisu",
-              "none",
+              "finasu", "kernelsu", "kernelsu-next", "kowx712-ksu",
+              "resukisu", "sukisu-ultra", "vanilla",
           ]
+          addons = ["bore", "adios", "rekernel", "zram_multicomp", "bbr", "droidspaces"]
+          if not (root / "susfs" / "apply_susfs.sh").is_file():
+              raise SystemExit("Missing SUSFS integration script")
+          for addon in addons:
+              if not (root / "addons" / addon / f"{addon}.sh").is_file():
+                  raise SystemExit(f"Missing addon module: {addon}")
+              if not (root / "addons" / addon / f"{addon}.config").is_file():
+                  raise SystemExit(f"Missing addon config: {addon}")
           selected = managers if os.environ["ROOT_MANAGER"] == "all" else [os.environ["ROOT_MANAGER"]]
+          for manager in selected:
+              if manager != "vanilla":
+                  manager_dir = root / "root_managers" / manager
+                  if not (manager_dir / "setup.sh").is_file():
+                      raise SystemExit(f"Missing root manager setup: {manager}")
+                  if not (manager_dir / f"{manager}.config").is_file():
+                      raise SystemExit(f"Missing root manager config: {manager}")
           susfs_mode = os.environ["SUSFS_MODE"].strip().lower()
           susfs_mode = {"true": "on", "false": "off"}.get(susfs_mode, susfs_mode)
           modes_by_selection = {
@@ -122,11 +191,14 @@ jobs:
               "both": [False, True],
           }
           if susfs_mode not in modes_by_selection:
-              raise SystemExit(f"Unsupported SUSFS_MODE: {susfs_mode}")
-          modes = modes_by_selection[susfs_mode]
+              raise SystemExit(f"Unsupported SUSFS mode: {susfs_mode}")
+          if os.environ["ADDON_PROFILE"] not in {
+              "KMI_Safe", "Gaming_Performance", "Experimental"
+          }:
+              raise SystemExit(f"Unsupported addon profile: {os.environ['ADDON_PROFILE']}")
           include = []
           for manager in selected:
-              for enabled in (modes if manager != "none" else [False]):
+              for enabled in (modes_by_selection[susfs_mode] if manager != "vanilla" else [False]):
                   include.append({
                       "root_manager": manager,
                       "susfs_mode": "on" if enabled else "off",
@@ -137,50 +209,44 @@ jobs:
 
   build:
     name: Build ${{ matrix.root_manager }}-${{ matrix.susfs_tag }}
-    needs: prepare
+    needs: prepare-matrix
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+      max-parallel: 3
+      matrix: ${{ fromJSON(needs['prepare-matrix'].outputs.matrix) }}
     env:
       KERNEL_NAME: ${{ inputs.kernel_name }}
+      KERNEL_DIR: ${{ github.workspace }}/gki-kernel/common
       ROOT_MANAGER: ${{ matrix.root_manager }}
       ENABLE_SUSFS: ${{ matrix.susfs_mode == 'on' }}
       SUSFS_TAG: ${{ matrix.susfs_tag }}
       LTO_MODE: ${{ inputs.lto_mode }}
+      TICK_RATE: ${{ inputs.tick_rate }}
+      ADDON_PROFILE: ${{ inputs.addon_profile }}
       COMPILER_TOOLCHAIN: ${{ inputs.compiler_toolchain }}
-      ENABLE_GAMING_TWEAKS: ${{ inputs.enable_gaming_tweaks }}
-      ENABLE_BORE_SCHEDULER: ${{ inputs.enable_bore_scheduler }}
+      ENABLE_BORE: ${{ inputs.enable_bore }}
+      ENABLE_ADIOS: ${{ inputs.enable_adios }}
+      ENABLE_REKERNEL: ${{ inputs.enable_rekernel }}
+      ENABLE_ZRAM_MULTICOMP: ${{ inputs.enable_zram_multicomp }}
+      ENABLE_BBR: ${{ inputs.addon_profile != 'KMI_Safe' }}
       ZRAM_COMPRESSOR: ${{ inputs.zram_compressor }}
       ENABLE_MGLRU: ${{ inputs.enable_mglru }}
       ENABLE_WIREGUARD: ${{ inputs.enable_wireguard }}
       ENABLE_USB_STORAGE_FS: ${{ inputs.enable_usb_storage_fs }}
+      ENABLE_DROIDSPACES: ${{ inputs.enable_droidspaces }}
+      ADIOS_PATCH_URL: ${{ vars.ADIOS_PATCH_URL }}
+      REKERNEL_PATCH_URL: ${{ vars.REKERNEL_PATCH_URL }}
+      CCACHE_DIR: ${{ runner.temp }}/ccache
+      CCACHE_MAXSIZE: 900M
     steps:
       - name: Checkout builder
         uses: actions/checkout@v4
 
-      - name: Free disk space for full LTO
+      - name: Prepare runner
         if: inputs.lto_mode == 'full'
-        run: |
-          set -euo pipefail
-          sudo rm -rf /usr/local/lib/android /opt/hostedtoolcache/CodeQL
-          df -h /
-
-      - name: Create swap space for full LTO
-        if: inputs.lto_mode == 'full'
-        run: |
-          set -euo pipefail
-          if sudo swapon --show=NAME --noheadings | grep -Fxq /swapfile_lto; then
-            sudo swapoff /swapfile_lto
-          fi
-          sudo rm -f /swapfile_lto
-          df -h
-          sudo fallocate -l 16G /swapfile_lto && \
-            sudo chmod 600 /swapfile_lto && \
-            sudo mkswap /swapfile_lto && \
-            sudo swapon /swapfile_lto
-          free -h
+        run: scripts/runner_prep.sh
 
       - name: Validate inputs and install host dependencies
         run: |
@@ -191,9 +257,18 @@ jobs:
           }
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bc bison build-essential curl dwarves flex git libelf-dev libncurses-dev \
-            libssl-dev lz4 python3 rsync unzip wget zip zstd
+            bc bison build-essential ccache curl dwarves flex git libelf-dev \
+            libncurses-dev libssl-dev lz4 python3 rsync unzip wget zip zstd
           pahole --version
+          ccache --version
+
+      - name: Restore compiler cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: gki-android14-6.1-${{ inputs.compiler_toolchain }}-${{ matrix.root_manager }}-${{ matrix.susfs_tag }}-${{ inputs.lto_mode }}-${{ inputs.addon_profile }}-${{ github.run_id }}
+          restore-keys: |
+            gki-android14-6.1-${{ inputs.compiler_toolchain }}-${{ matrix.root_manager }}-${{ matrix.susfs_tag }}-${{ inputs.lto_mode }}-${{ inputs.addon_profile }}-
 
       - name: Install repo tool
         run: |
@@ -211,6 +286,7 @@ jobs:
           repo init -u https://android.googlesource.com/kernel/manifest \
             -b common-android14-6.1-lts --depth=1
           repo sync -c -j"$(nproc --all)" --no-tags --no-clone-bundle --optimized-fetch --fail-fast
+          test -d "$KERNEL_DIR/drivers"
 
       - name: Set up compiler
         run: scripts/setup_toolchain.sh
@@ -218,18 +294,22 @@ jobs:
       - name: Set up root manager
         run: scripts/setup_root.sh
 
-      - name: Apply optional patches
-        run: scripts/apply_patches.sh
+      - name: Apply SUSFS and optional addons
+        run: |
+          scripts/apply_patches.sh
+          scripts/apply_addons.sh
 
       - name: Configure kernel
         run: scripts/configure_defconfig.sh
 
       - name: Build kernel
+        if: inputs.run_mode != 'Dry Run'
         run: |
           set -euo pipefail
           source scripts/common.sh
-          cd "$KERNEL_SOURCE"
-          make_args=(-j"$(nproc --all)" O="$KERNEL_OUTPUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 Image)
+          enter_kernel_source
+          make_args=(-j"$(nproc --all)" O="$KERNEL_OUTPUT" ARCH=arm64 \
+            LLVM=1 LLVM_IAS=1 CC="ccache clang" Image)
           if [[ "$ROOT_MANAGER" == "finasu" ]]; then
             make_args+=(
               KSU_EXPECTED_SIZE=0x02cc
@@ -238,13 +318,127 @@ jobs:
             )
           fi
           make "${make_args[@]}"
+          ccache -s
 
       - name: Package AnyKernel3 zip
+        if: inputs.run_mode != 'Dry Run'
         run: scripts/package_anykernel.sh
 
       - name: Upload flashable zip
+        if: inputs.run_mode != 'Dry Run'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.kernel_name }}-X6870-6.1-${{ matrix.root_manager }}-${{ matrix.susfs_tag }}-${{ inputs.lto_mode }}
           path: ${{ env.ZIP_NAME }}
           if-no-files-found: error
+
+  diagnose:
+    name: Diagnose variant results
+    if: always() && inputs.run_mode != 'Dry Run'
+    needs: [prepare-matrix, build]
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout builder
+        uses: actions/checkout@v4
+
+      - name: Summarize variant outcomes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/diagnose.sh
+
+  publish-release:
+    name: Publish kernel release
+    if: always() && inputs.run_mode == 'Release' && needs.build.result != 'cancelled'
+    needs: [prepare-matrix, build, diagnose]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download built zip artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ${{ inputs.kernel_name }}-X6870-6.1-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANUAL_CHANGELOG: ${{ inputs.changelog }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          zips=(release-assets/*.zip)
+          (( ${#zips[@]} > 0 )) || {
+            echo "::error::No successful build artifacts are available to release."
+            exit 1
+          }
+          tag="x6870-${GITHUB_RUN_NUMBER}"
+          notes="$RUNNER_TEMP/release-notes.md"
+          {
+            echo "# Sukuna Kernel X6870 build"
+            echo
+            echo "- Kernel source: common-android14-6.1-lts"
+            echo "- Compiler: ${{ inputs.compiler_toolchain }}"
+            echo "- LTO: ${{ inputs.lto_mode }}"
+            echo "- Tick rate: ${{ inputs.tick_rate }} Hz"
+            echo "- Addon profile: ${{ inputs.addon_profile }}"
+            echo "- Root manager selection: ${{ inputs.root_manager }}"
+            echo "- SUSFS mode: ${{ inputs.susfs_mode }}"
+            echo
+            echo "## Recent commits"
+            git log -10 --pretty=format:'- %h %s' || true
+            echo
+            if [[ -n "$MANUAL_CHANGELOG" ]]; then
+              echo "## Maintainer notes"
+              echo "$MANUAL_CHANGELOG"
+            fi
+          } > "$notes"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release edit "$tag" --notes-file "$notes"
+            gh release upload "$tag" "${zips[@]}" --clobber
+          else
+            gh release create "$tag" "${zips[@]}" \
+              --title "Sukuna Kernel X6870 $tag" --notes-file "$notes"
+          fi
+
+  notify-telegram:
+    name: Notify Telegram
+    if: always()
+    needs: [prepare-matrix, build, diagnose, publish-release]
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - name: Send build summary when configured
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID_VAR: ${{ vars.TELEGRAM_CHAT_ID }}
+          TELEGRAM_CHAT_ID_SECRET: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          MANUAL_CHANGELOG: ${{ inputs.changelog }}
+        run: |
+          set -euo pipefail
+          chat_id="${TELEGRAM_CHAT_ID_VAR:-$TELEGRAM_CHAT_ID_SECRET}"
+          if [[ -z "$TELEGRAM_BOT_TOKEN" || -z "$chat_id" ]]; then
+            echo "Telegram notification skipped; bot token or chat ID is not configured."
+            exit 0
+          fi
+          message="Sukuna X6870 ${{ inputs.run_mode }}: $BUILD_RESULT | ${{ inputs.root_manager }} | ${{ inputs.compiler_toolchain }} | LTO ${{ inputs.lto_mode }} | tick ${{ inputs.tick_rate }} Hz"
+          if [[ -n "$MANUAL_CHANGELOG" ]]; then
+            message+=$'\n'"$MANUAL_CHANGELOG"
+          fi
+          response="$(curl -fsS -X POST \
+            "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=$chat_id" \
+            --data-urlencode "text=$message")"
+          python3 -c 'import json,sys; result=json.loads(sys.argv[1]); sys.exit(0 if result.get("ok") else 1)' "$response"
