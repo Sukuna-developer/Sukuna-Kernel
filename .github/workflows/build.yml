@@ -3,40 +3,119 @@ name: Sukuna Kernel Build
 on:
   workflow_dispatch:
     inputs:
-      root_manager:
-        description: 'Root Manager chuno'
+      kernel_name:
+        type: string
+        description: 'Custom kernel name for branding & zip'
         required: true
-        default: 'finasu'
+        default: 'Sukuna'
+      root_manager:
         type: choice
         options:
           - finasu
           - resukisu
-          - ksunext
+          - kernelsu-next
           - none
+        description: 'Root Manager'
+        required: true
+        default: 'finasu'
       enable_susfs:
-        description: 'SUSFS (Root Hiding) add karein?'
+        type: boolean
+        description: 'Enable SUSFS root hiding (requires root manager)'
         required: true
         default: true
-        type: boolean
-      custom_name:
-        description: 'Kernel ka naam (Localversion)'
+      lto_mode:
+        type: choice
+        options:
+          - full
+          - thin
+          - none
+        description: 'LTO Optimization Level'
         required: true
-        default: '-Sukuna'
-        type: string
+        default: 'full'
+      compiler_toolchain:
+        type: choice
+        options:
+          - neutron-clang
+          - aosp-clang
+        description: 'Compiler Toolchain'
+        required: true
+        default: 'neutron-clang'
+      enable_gaming_tweaks:
+        type: boolean
+        description: 'Gaming & Network Boost (O3 Perf, TCP BBR, FQ_CODEL)'
+        required: true
+        default: true
+      enable_bore_scheduler:
+        type: boolean
+        description: 'BORE CPU Scheduler for 120/144Hz FPS stability'
+        required: true
+        default: true
+      zram_compressor:
+        type: choice
+        options:
+          - lz4
+          - zstd
+        description: 'Default ZRAM Compression'
+        required: true
+        default: 'lz4'
+      enable_mglru:
+        type: boolean
+        description: 'Multi-Gen LRU (MGLRU) for smoother gaming RAM management'
+        required: true
+        default: true
+      enable_wireguard:
+        type: boolean
+        description: 'Built-in WireGuard VPN support'
+        required: true
+        default: true
+      enable_usb_storage_fs:
+        type: boolean
+        description: 'Built-in NTFS3 & exFAT support for USB OTG'
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gki-x6870-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
-    name: Build Sukuna GKI 6.1
+    name: Build GKI 6.1 for X6870
     runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      KERNEL_NAME: ${{ inputs.kernel_name }}
+      ROOT_MANAGER: ${{ inputs.root_manager }}
+      LTO_MODE: ${{ inputs.lto_mode }}
+      COMPILER_TOOLCHAIN: ${{ inputs.compiler_toolchain }}
+      ENABLE_SUSFS: ${{ inputs.enable_susfs }}
+      ENABLE_GAMING_TWEAKS: ${{ inputs.enable_gaming_tweaks }}
+      ENABLE_BORE_SCHEDULER: ${{ inputs.enable_bore_scheduler }}
+      ZRAM_COMPRESSOR: ${{ inputs.zram_compressor }}
+      ENABLE_MGLRU: ${{ inputs.enable_mglru }}
+      ENABLE_WIREGUARD: ${{ inputs.enable_wireguard }}
+      ENABLE_USB_STORAGE_FS: ${{ inputs.enable_usb_storage_fs }}
 
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
+      - name: Validate Inputs
+        run: |
+          set -euo pipefail
+          if [[ ! "$KERNEL_NAME" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::kernel_name may contain only letters, numbers, dots, underscores, and hyphens."
+            exit 1
+          fi
+          echo "Building $KERNEL_NAME for X6870 with $ROOT_MANAGER / $LTO_MODE LTO."
+
       - name: Free Disk Space
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo docker system prune -af || true
+          sudo apt-get clean
 
       - name: Install Build Dependencies
         run: |
@@ -47,143 +126,329 @@ jobs:
 
       - name: Install Google Repo Tool
         run: |
-          mkdir -p ~/bin
-          curl -s https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
-          chmod a+x ~/bin/repo
-          echo "$HOME/bin" >> $GITHUB_PATH
+          set -euo pipefail
+          mkdir -p "$HOME/bin"
+          curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o "$HOME/bin/repo"
+          chmod 0755 "$HOME/bin/repo"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
 
       - name: Sync Android 14 GKI 6.1 Kernel Source
         run: |
-          mkdir -p gki-kernel && cd gki-kernel
-          repo init -u https://android.googlesource.com/kernel/manifest -b common-android14-6.1-lts --depth=1
-          repo sync -c -j$(nproc --all) --no-tags --no-clone-bundle --optimized-fetch
+          set -euo pipefail
+          mkdir -p gki-kernel
+          cd gki-kernel
+          repo init -u https://android.googlesource.com/kernel/manifest \
+            -b common-android14-6.1-lts --depth=1
+          repo sync -c -j"$(nproc --all)" --no-tags --no-clone-bundle --optimized-fetch --fail-fast
 
       - name: Setup Root Manager
         if: ${{ inputs.root_manager != 'none' }}
-        env:
-          ROOT_MANAGER: ${{ inputs.root_manager }}
         run: |
+          set -euo pipefail
           cd gki-kernel/common
           case "$ROOT_MANAGER" in
-            resukisu)
-              curl -fsSL "https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/main/kernel/setup.sh" | bash -
-              ;;
-            ksunext)
-              curl -fsSL "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -
-              ;;
             finasu)
-              curl -fsSL "https://raw.githubusercontent.com/LyraVoid/FinaSU/master/kernel/setup.sh" | sh -s v2.3.0
+              SETUP_URL="https://raw.githubusercontent.com/LyraVoid/FinaSU/master/kernel/setup.sh"
+              SETUP_VERSION="v2.3.0"
+              ;;
+            resukisu)
+              SETUP_URL="https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/main/kernel/setup.sh"
+              SETUP_VERSION=""
+              ;;
+            kernelsu-next)
+              SETUP_URL="https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh"
+              SETUP_VERSION=""
               ;;
             *)
-              echo "Unsupported root_manager: $ROOT_MANAGER" >&2
+              echo "::error::Unsupported root_manager: $ROOT_MANAGER"
               exit 1
               ;;
           esac
 
-          DEFCONFIG="arch/arm64/configs/gki_defconfig"
-          sed -i '/^# CONFIG_KSU is not set$/d; /^CONFIG_KSU=/d' "$DEFCONFIG"
-          echo "CONFIG_KSU=y" >> "$DEFCONFIG"
-
-          # Fix Bazel/Kleaf sandbox error by setting absolute KSU_SRC path
-          KBUILD="drivers/kernelsu/Kbuild"
-          test -f "$KBUILD" || { echo "Missing $KBUILD after root manager setup" >&2; exit 1; }
-          KSU_ABS_PATH="$(pwd)/drivers/kernelsu"
-          echo "Patching Kbuild with KSU_SRC=$KSU_ABS_PATH"
-          if grep -q '^[[:space:]]*KSU_SRC[[:space:]]*:=' "$KBUILD"; then
-            sed -i "s|^[[:space:]]*KSU_SRC[[:space:]]*:.*|KSU_SRC := $KSU_ABS_PATH|" "$KBUILD"
+          curl -fsSL "$SETUP_URL" -o /tmp/root-manager-setup.sh
+          if [[ "$ROOT_MANAGER" == "finasu" ]]; then
+            bash /tmp/root-manager-setup.sh "$SETUP_VERSION"
           else
-            sed -i "1i KSU_SRC := $KSU_ABS_PATH" "$KBUILD"
+            bash /tmp/root-manager-setup.sh
+          fi
+          rm -f /tmp/root-manager-setup.sh
+          test -d drivers/kernelsu || {
+            echo "::error::Root manager setup did not create drivers/kernelsu."
+            exit 1
+          }
+
+      - name: Apply SUSFS
+        if: ${{ inputs.enable_susfs && inputs.root_manager != 'none' }}
+        run: |
+          set -euo pipefail
+          cd gki-kernel/common
+          if ! git clone --depth=1 --branch gki-android14-6.1 \
+            https://gitlab.com/simonpunk/susfs4ksu.git /tmp/susfs4ksu; then
+            echo "::warning::Could not fetch the Android 14 6.1 SUSFS branch; continuing without SUSFS."
+            exit 0
+          fi
+
+          SUSFS_PATCH=/tmp/susfs4ksu/kernel_patches/50_add_susfs_in_gki-android14-6.1.patch
+          if [[ ! -f "$SUSFS_PATCH" ]]; then
+            echo "::warning::SUSFS patch is missing; continuing without SUSFS."
+            exit 0
+          fi
+          cp -an /tmp/susfs4ksu/kernel_patches/fs/. fs/
+          cp -an /tmp/susfs4ksu/kernel_patches/include/linux/. include/linux/
+
+          if patch --dry-run --batch --forward --fuzz=0 -p1 < "$SUSFS_PATCH"; then
+            patch --batch --forward --fuzz=0 -p1 < "$SUSFS_PATCH"
+            echo "SUSFS_APPLIED=true" >> "$GITHUB_ENV"
+          else
+            echo "::warning::SUSFS patch conflicts with this GKI tree; continuing without SUSFS."
+          fi
+          rm -rf /tmp/susfs4ksu
+
+      - name: Apply BORE Scheduler
+        if: ${{ inputs.enable_bore_scheduler }}
+        run: |
+          set -euo pipefail
+          cd gki-kernel/common
+          BORE_PATCH=/tmp/bore-linux-6.1.patch
+          if ! curl -fsSL \
+            https://raw.githubusercontent.com/firelzrd/bore-scheduler/main/patches/legacy/linux-6.1-bore/0001-linux6.1.y-bore5.1.0.patch \
+            -o "$BORE_PATCH"; then
+            echo "::warning::Could not fetch a Linux 6.1 BORE patch; continuing with the stock scheduler."
+            exit 0
+          fi
+          if patch --dry-run --batch --forward --fuzz=0 -p1 < "$BORE_PATCH"; then
+            patch --batch --forward --fuzz=0 -p1 < "$BORE_PATCH"
+            echo "BORE_APPLIED=true" >> "$GITHUB_ENV"
+          else
+            echo "::warning::BORE patch conflicts with this GKI tree; continuing with the stock scheduler."
+          fi
+          rm -f "$BORE_PATCH"
+
+      - name: Select Compiler Toolchain
+        run: |
+          set -euo pipefail
+          if [[ "$COMPILER_TOOLCHAIN" == "neutron-clang" ]]; then
+            echo "::notice::Kleaf uses a hermetic, repository-pinned AOSP Clang toolchain. External Neutron Clang wrappers cannot be wired safely into this GKI build, so using the hermetic AOSP toolchain."
+          else
+            echo "Using Kleaf's hermetic AOSP Clang toolchain."
           fi
 
       - name: Configure GKI Defconfig
         run: |
+          set -euo pipefail
           DEFCONFIG="gki-kernel/common/arch/arm64/configs/gki_defconfig"
+          test -f "$DEFCONFIG"
           set_config() {
-            key="$1"
-            value="$2"
+            local key="$1"
+            local value="$2"
             sed -i -E "/^(# )?${key}(=|[[:space:]]|$)/d" "$DEFCONFIG"
             printf '%s=%s\n' "$key" "$value" >> "$DEFCONFIG"
           }
 
           set_config CONFIG_MODVERSIONS y
+          set_config CONFIG_HZ_250 y
+          set_config CONFIG_HZ 250
+          set_config CONFIG_MODULES y
           set_config CONFIG_MODULE_ALLOW_BTF_MISMATCH y
-          set_config CONFIG_TCP_CONG_ADVANCED y
-          set_config CONFIG_TCP_CONG_BBR y
-          echo "CONFIG_TCP_CONG_HTCP=n" >> "$DEFCONFIG"
-          echo "CONFIG_TCP_CONG_BIC=n" >> "$DEFCONFIG"
-          echo "CONFIG_TCP_CONG_WESTWOOD=n" >> "$DEFCONFIG"
-          set_config CONFIG_DEFAULT_BBR y
-          set_config CONFIG_DEFAULT_TCP_CONG '"bbr"'
-          set_config CONFIG_NET_SCH_FQ y
-          set_config CONFIG_NET_SCH_FQ_CODEL y
-          set_config CONFIG_ZRAM_DEF_COMP_LZ4 y
+
+          set_config CONFIG_ZRAM y
+          set_config CONFIG_ZRAM_WRITEBACK y
+          set_config CONFIG_CRYPTO_LZ4 y
+          set_config CONFIG_CRYPTO_ZSTD y
+          set_config CONFIG_LZ4_COMPRESS y
+          set_config CONFIG_LZ4_DECOMPRESS y
+          set_config CONFIG_ZSTD_COMPRESS y
+          set_config CONFIG_ZSTD_DECOMPRESS y
+          if [[ "$ZRAM_COMPRESSOR" == "lz4" ]]; then
+            set_config CONFIG_ZRAM_DEF_COMP_LZ4 y
+            set_config CONFIG_ZRAM_DEF_COMP_ZSTD n
+          else
+            set_config CONFIG_ZRAM_DEF_COMP_LZ4 n
+            set_config CONFIG_ZRAM_DEF_COMP_ZSTD y
+          fi
+
+          if [[ "$ENABLE_GAMING_TWEAKS" == "true" ]]; then
+            set_config CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE y
+            set_config CONFIG_TCP_CONG_ADVANCED y
+            set_config CONFIG_TCP_CONG_BBR y
+            set_config CONFIG_DEFAULT_BBR y
+            set_config CONFIG_DEFAULT_TCP_CONG '"bbr"'
+            set_config CONFIG_NET_SCH_FQ_CODEL y
+            set_config CONFIG_NET_SCH_FQ y
+          else
+            set_config CONFIG_TCP_CONG_BBR n
+            set_config CONFIG_DEFAULT_BBR n
+            set_config CONFIG_NET_SCH_FQ_CODEL n
+            set_config CONFIG_NET_SCH_FQ n
+          fi
+          set_config CONFIG_TCP_CONG_HTCP n
+          set_config CONFIG_TCP_CONG_BIC n
+          set_config CONFIG_TCP_CONG_WESTWOOD n
+
+          if [[ "$ENABLE_MGLRU" == "true" ]]; then
+            set_config CONFIG_LRU_GEN y
+            set_config CONFIG_LRU_GEN_ENABLED y
+          else
+            set_config CONFIG_LRU_GEN n
+            set_config CONFIG_LRU_GEN_ENABLED n
+          fi
+
+          if [[ "$ENABLE_WIREGUARD" == "true" ]]; then
+            set_config CONFIG_WIREGUARD y
+          else
+            set_config CONFIG_WIREGUARD n
+          fi
+          if [[ "$ENABLE_USB_STORAGE_FS" == "true" ]]; then
+            set_config CONFIG_NTFS3_FS y
+            set_config CONFIG_EXFAT_FS y
+          else
+            set_config CONFIG_NTFS3_FS n
+            set_config CONFIG_EXFAT_FS n
+          fi
+
+          case "$LTO_MODE" in
+            full)
+              set_config CONFIG_LTO_CLANG_FULL y
+              set_config CONFIG_LTO_CLANG_THIN n
+              set_config CONFIG_LTO_NONE n
+              ;;
+            thin)
+              set_config CONFIG_LTO_CLANG_FULL n
+              set_config CONFIG_LTO_CLANG_THIN y
+              set_config CONFIG_LTO_NONE n
+              ;;
+            none)
+              set_config CONFIG_LTO_CLANG_FULL n
+              set_config CONFIG_LTO_CLANG_THIN n
+              set_config CONFIG_LTO_NONE y
+              ;;
+            *)
+              echo "::error::Unsupported LTO mode: $LTO_MODE"
+              exit 1
+              ;;
+          esac
+
+          if [[ "${SUSFS_APPLIED:-false}" == "true" ]]; then
+            set_config CONFIG_KSU_SUSFS y
+            set_config CONFIG_KSU_SUSFS_SUS_PATH y
+            set_config CONFIG_KSU_SUSFS_SUS_MOUNT y
+            set_config CONFIG_KSU_SUSFS_SUS_KSTAT y
+            set_config CONFIG_KSU_SUSFS_SUS_OVERLAYFS y
+            set_config CONFIG_KSU_SUSFS_TRY_UMOUNT y
+            set_config CONFIG_KSU_SUSFS_SPOOF_UNAME y
+            set_config CONFIG_KSU_SUSFS_ENABLE_LOG y
+            set_config CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS y
+            set_config CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG y
+          else
+            set_config CONFIG_KSU_SUSFS n
+          fi
+          if [[ "$ROOT_MANAGER" == "none" ]]; then
+            set_config CONFIG_KSU n
+            set_config CONFIG_KSU_SUSFS n
+          else
+            set_config CONFIG_KSU y
+          fi
+          if [[ "${BORE_APPLIED:-false}" == "true" ]]; then
+            set_config CONFIG_SCHED_BORE y
+          else
+            set_config CONFIG_SCHED_BORE n
+          fi
+
+          set_config CONFIG_LOCALVERSION "\"-$KERNEL_NAME\""
           set_config CONFIG_LOCALVERSION_AUTO n
 
-      - name: Setup SUSFS (Root Hiding)
-        if: ${{ inputs.enable_susfs == true && inputs.root_manager != 'none' }}
-        run: |
-          cd gki-kernel/common
-          git clone --depth=1 -b gki-android14-6.1 https://gitlab.com/simonpunk/susfs4ksu.git susfs4ksu
-
-          cp susfs4ksu/kernel_patches/fs/* fs/
-          cp susfs4ksu/kernel_patches/include/linux/* include/linux/
-
-          patch --batch --forward -p1 < susfs4ksu/kernel_patches/50_add_susfs_in_gki-android14-6.1.patch
-
-          DEFCONFIG="arch/arm64/configs/gki_defconfig"
-          echo "CONFIG_KSU_SUSFS=y" >> "$DEFCONFIG"
-          echo "CONFIG_KSU_SUSFS_SUS_PATH=y" >> "$DEFCONFIG"
-          echo "CONFIG_KSU_SUSFS_SUS_MOUNT=y" >> "$DEFCONFIG"
-          echo "CONFIG_KSU_SUSFS_SUS_KSTAT=y" >> "$DEFCONFIG"
-          echo "CONFIG_KSU_SUSFS_SUS_OVERLAYFS=y" >> "$DEFCONFIG"
-          echo "CONFIG_KSU_SUSFS_TRY_UMOUNT=y" >> "$DEFCONFIG"
-          echo "CONFIG_KSU_SUSFS_SPOOF_UNAME=y" >> "$DEFCONFIG"
-          echo "CONFIG_KSU_SUSFS_ENABLE_LOG=y" >> "$DEFCONFIG"
-          echo "CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y" >> "$DEFCONFIG"
-          echo "CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y" >> "$DEFCONFIG"
-
-          rm -rf susfs4ksu
-
-      - name: Set Sukuna Branding
-        run: |
-          DEFCONFIG="gki-kernel/common/arch/arm64/configs/gki_defconfig"
-          sed -i '/^CONFIG_LOCALVERSION=/d' "$DEFCONFIG"
-          echo "CONFIG_LOCALVERSION=\"$CUSTOM_NAME\"" >> "$DEFCONFIG"
-          echo "POST_DEFCONFIG_CMDS=\"true\"" >> gki-kernel/common/build.config.gki.aarch64
-        env:
-          CUSTOM_NAME: ${{ inputs.custom_name }}
+          builtin_features=(
+            CONFIG_ZRAM
+            CONFIG_ZRAM_WRITEBACK
+            CONFIG_CRYPTO_LZ4
+            CONFIG_CRYPTO_ZSTD
+            CONFIG_LZ4_COMPRESS
+            CONFIG_LZ4_DECOMPRESS
+            CONFIG_ZSTD_COMPRESS
+            CONFIG_ZSTD_DECOMPRESS
+          )
+          if [[ "$ENABLE_GAMING_TWEAKS" == "true" ]]; then
+            builtin_features+=(CONFIG_TCP_CONG_BBR CONFIG_NET_SCH_FQ_CODEL CONFIG_NET_SCH_FQ)
+          fi
+          if [[ "$ENABLE_WIREGUARD" == "true" ]]; then
+            builtin_features+=(CONFIG_WIREGUARD)
+          fi
+          if [[ "$ENABLE_USB_STORAGE_FS" == "true" ]]; then
+            builtin_features+=(CONFIG_NTFS3_FS CONFIG_EXFAT_FS)
+          fi
+          if [[ "$ZRAM_COMPRESSOR" == "lz4" ]]; then
+            builtin_features+=(CONFIG_ZRAM_DEF_COMP_LZ4)
+          else
+            builtin_features+=(CONFIG_ZRAM_DEF_COMP_ZSTD)
+          fi
+          for feature in "${builtin_features[@]}"; do
+            if ! grep -Fxq "$feature=y" "$DEFCONFIG"; then
+              echo "::error::$feature must be built in to avoid unlisted Kleaf modules."
+              exit 1
+            fi
+          done
+          if grep -Eq '^CONFIG_(TCP_CONG_HTCP|TCP_CONG_BIC|TCP_CONG_WESTWOOD)=m$' "$DEFCONFIG"; then
+            echo "::error::An unlisted TCP congestion module is enabled."
+            exit 1
+          fi
+          if grep -Eq '^CONFIG_(TCP_CONG_BBR|NET_SCH_FQ_CODEL|NET_SCH_FQ|WIREGUARD|NTFS3_FS|EXFAT_FS|ZRAM|CRYPTO_LZ4|CRYPTO_ZSTD|LZ4_COMPRESS|LZ4_DECOMPRESS|ZSTD_COMPRESS|ZSTD_DECOMPRESS)=m$' "$DEFCONFIG"; then
+            echo "::error::A Kleaf-sensitive feature was configured as a module."
+            exit 1
+          fi
+          grep -Fxq 'CONFIG_MODVERSIONS=y' "$DEFCONFIG"
+          grep -Fxq 'CONFIG_HZ_250=y' "$DEFCONFIG"
 
       - name: Build Kernel with Kleaf
         run: |
+          set -euo pipefail
           cd gki-kernel
-          tools/bazel run --config=stamp --lto=none //common:kernel_aarch64_dist -- --destdir=../out
+          tools/bazel run --config=stamp --lto="$LTO_MODE" \
+            //common:kernel_aarch64_dist -- --destdir=../out
 
       - name: Package Flashable Zip (AnyKernel3)
-        env:
-          ROOT_MANAGER: ${{ inputs.root_manager }}
         run: |
-          git clone --depth=1 -b gki-2.0 https://github.com/Andrews571/AnyKernel3-SAGA.git AnyKernel3
+          set -euo pipefail
+          git clone --depth=1 -b gki-2.0 \
+            https://github.com/Andrews571/AnyKernel3-SAGA.git AnyKernel3
 
-          sed -i 's/SAGA/Sukuna/g' AnyKernel3/anykernel.sh
-          echo "Sukuna Kernel (6.1 LTS) by sukunakai" > AnyKernel3/banner
+          python3 - "$KERNEL_NAME" <<'PY'
+          import pathlib
+          import re
+          import sys
 
-          if [ -f "out/Image.lz4" ]; then
+          name = sys.argv[1]
+          script = pathlib.Path("AnyKernel3/anykernel.sh")
+          text = script.read_text()
+          text, replacements = re.subn(
+              r"(?m)^kernel\.string=.*$",
+              f"kernel.string={name} Kernel (6.1 LTS) for X6870",
+              text,
+          )
+          if replacements != 1:
+              raise SystemExit("Expected exactly one kernel.string entry in anykernel.sh")
+          text = text.replace("SAGA", name).replace("Sukuna", name)
+          script.write_text(text)
+          pathlib.Path("AnyKernel3/banner").write_text(
+              f"{name} Kernel (6.1 LTS) for Infinix Note 50s 5G+ (X6870)\n"
+          )
+          PY
+
+          if [[ -f "out/Image.lz4" ]]; then
             cp out/Image.lz4 AnyKernel3/Image.lz4
-          elif [ -f "out/Image" ]; then
+          elif [[ -f "out/Image" ]]; then
             lz4 -l -12 --favor-decSpeed out/Image AnyKernel3/Image.lz4
           else
-            echo "Neither out/Image.lz4 nor out/Image exists" >&2
+            echo "::error::Neither out/Image.lz4 nor out/Image exists."
             exit 1
           fi
 
-          cd AnyKernel3
-          ZIP_NAME="Sukuna-X6870-6.1-${ROOT_MANAGER}-$(date +%Y%m%d).zip"
-          zip -r9 "../$ZIP_NAME" . -x "*.git*" -x "*.github*" -x "*.md" -x "LICENSE"
-          echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
-
+          ZIP_NAME="${KERNEL_NAME}-X6870-6.1-${ROOT_MANAGER}-${LTO_MODE}-$(date +%Y%m%d).zip"
+          (cd AnyKernel3 && zip -r9 "../$ZIP_NAME" . -x "*.git*" -x "*.github*" -x "*.md" -x "LICENSE")
+          echo "ZIP_NAME=$ZIP_NAME" >> "$GITHUB_ENV"
 
       - name: Upload Flashable Zip Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Sukuna-Kernel-X6870
+          name: ${{ inputs.kernel_name }}-X6870-6.1
           path: ${{ env.ZIP_NAME }}
+          if-no-files-found: error
