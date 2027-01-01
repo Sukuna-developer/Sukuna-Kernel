@@ -60,26 +60,61 @@ jobs:
 
       - name: Setup Root Manager
         if: ${{ inputs.root_manager != 'none' }}
+        env:
+          ROOT_MANAGER: ${{ inputs.root_manager }}
         run: |
           cd gki-kernel/common
-          if [ "${{ inputs.root_manager }}" = "resukisu" ]; then
-            curl -LSs "https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/main/kernel/setup.sh" | bash -
-          elif [ "${{ inputs.root_manager }}" = "ksunext" ]; then
-            curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -
-                        elif [ "${{ inputs.root_manager }}" = "finasu" ]; then
-          curl -LSs "https://raw.githubusercontent.com/LyraVoid/FinaSU/master/kernel/setup.sh" | sh -s v2.3.0
-          echo "CONFIG_KSU=y" >> arch/arm64/configs/gki_defconfig
-          fi
+          case "$ROOT_MANAGER" in
+            resukisu)
+              curl -fsSL "https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/main/kernel/setup.sh" | bash -
+              ;;
+            ksunext)
+              curl -fsSL "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -
+              ;;
+            finasu)
+              curl -fsSL "https://raw.githubusercontent.com/LyraVoid/FinaSU/master/kernel/setup.sh" | sh -s v2.3.0
+              ;;
+            *)
+              echo "Unsupported root_manager: $ROOT_MANAGER" >&2
+              exit 1
+              ;;
+          esac
 
-
+          DEFCONFIG="arch/arm64/configs/gki_defconfig"
+          sed -i '/^# CONFIG_KSU is not set$/d; /^CONFIG_KSU=/d' "$DEFCONFIG"
+          echo "CONFIG_KSU=y" >> "$DEFCONFIG"
 
           # Fix Bazel/Kleaf sandbox error by setting absolute KSU_SRC path
-          if [ -f "drivers/kernelsu/Kbuild" ]; then
-            KSU_ABS_PATH="$(pwd)/drivers/kernelsu"
-            echo "Patching Kbuild with KSU_SRC=$KSU_ABS_PATH"
-            sed -i "s|^\s*KSU_SRC\s*:=.*|KSU_SRC := $KSU_ABS_PATH|g" drivers/kernelsu/Kbuild
-            grep -q "KSU_SRC :=" drivers/kernelsu/Kbuild || sed -i "1i KSU_SRC := $KSU_ABS_PATH" drivers/kernelsu/Kbuild
+          KBUILD="drivers/kernelsu/Kbuild"
+          test -f "$KBUILD" || { echo "Missing $KBUILD after root manager setup" >&2; exit 1; }
+          KSU_ABS_PATH="$(pwd)/drivers/kernelsu"
+          echo "Patching Kbuild with KSU_SRC=$KSU_ABS_PATH"
+          if grep -q '^[[:space:]]*KSU_SRC[[:space:]]*:=' "$KBUILD"; then
+            sed -i "s|^[[:space:]]*KSU_SRC[[:space:]]*:.*|KSU_SRC := $KSU_ABS_PATH|" "$KBUILD"
+          else
+            sed -i "1i KSU_SRC := $KSU_ABS_PATH" "$KBUILD"
           fi
+
+      - name: Configure GKI Defconfig
+        run: |
+          DEFCONFIG="gki-kernel/common/arch/arm64/configs/gki_defconfig"
+          set_config() {
+            key="$1"
+            value="$2"
+            sed -i -E "/^(# )?${key}(=|[[:space:]]|$)/d" "$DEFCONFIG"
+            printf '%s=%s\n' "$key" "$value" >> "$DEFCONFIG"
+          }
+
+          set_config CONFIG_MODVERSIONS y
+          set_config CONFIG_MODULE_ALLOW_BTF_MISMATCH y
+          set_config CONFIG_TCP_CONG_ADVANCED y
+          set_config CONFIG_TCP_CONG_BBR y
+          set_config CONFIG_DEFAULT_BBR y
+          set_config CONFIG_DEFAULT_TCP_CONG '"bbr"'
+          set_config CONFIG_NET_SCH_FQ y
+          set_config CONFIG_NET_SCH_FQ_CODEL y
+          set_config CONFIG_ZRAM_DEF_COMP_LZ4 y
+          set_config CONFIG_LOCALVERSION_AUTO n
 
       - name: Setup SUSFS (Root Hiding)
         if: ${{ inputs.enable_susfs == true && inputs.root_manager != 'none' }}
@@ -90,7 +125,7 @@ jobs:
           cp susfs4ksu/kernel_patches/fs/* fs/
           cp susfs4ksu/kernel_patches/include/linux/* include/linux/
 
-          patch -p1 < susfs4ksu/kernel_patches/50_add_susfs_in_gki-android14-6.1.patch || true
+          patch --batch --forward -p1 < susfs4ksu/kernel_patches/50_add_susfs_in_gki-android14-6.1.patch
 
           DEFCONFIG="arch/arm64/configs/gki_defconfig"
           echo "CONFIG_KSU_SUSFS=y" >> "$DEFCONFIG"
@@ -110,33 +145,36 @@ jobs:
         run: |
           DEFCONFIG="gki-kernel/common/arch/arm64/configs/gki_defconfig"
           sed -i '/^CONFIG_LOCALVERSION=/d' "$DEFCONFIG"
-          echo "CONFIG_LOCALVERSION=\"${{ inputs.custom_name }}\"" >> "$DEFCONFIG"
-          echo "CONFIG_LOCALVERSION_AUTO=n" >> "$DEFCONFIG"
+          echo "CONFIG_LOCALVERSION=\"$CUSTOM_NAME\"" >> "$DEFCONFIG"
           echo "POST_DEFCONFIG_CMDS=\"true\"" >> gki-kernel/common/build.config.gki.aarch64
+        env:
+          CUSTOM_NAME: ${{ inputs.custom_name }}
 
       - name: Build Kernel with Kleaf
         run: |
           cd gki-kernel
-          tools/bazel run --config=stamp --lto=thin //common:kernel_aarch64_dist -- --destdir=../out
+          tools/bazel run --config=stamp --lto=none //common:kernel_aarch64_dist -- --destdir=../out
 
       - name: Package Flashable Zip (AnyKernel3)
+        env:
+          ROOT_MANAGER: ${{ inputs.root_manager }}
         run: |
-          # Working gki-2.0 base (sirf tools/ aur ak3-core.sh ke liye)
           git clone --depth=1 -b gki-2.0 https://github.com/Andrews571/AnyKernel3-SAGA.git AnyKernel3
 
-          # SAGA ka naam hata kar Sukuna branding lagana
-          sed -i 's/SAGA/Sukuna/g' AnyKernel3/anykernel.sh || true
+          sed -i 's/SAGA/Sukuna/g' AnyKernel3/anykernel.sh
           echo "Sukuna Kernel (6.1 LTS) by sukunakai" > AnyKernel3/banner
 
-          # Error 137 se bachne ke liye Image.lz4 pack karna
           if [ -f "out/Image.lz4" ]; then
             cp out/Image.lz4 AnyKernel3/Image.lz4
-          else
+          elif [ -f "out/Image" ]; then
             lz4 -l -12 --favor-decSpeed out/Image AnyKernel3/Image.lz4
+          else
+            echo "Neither out/Image.lz4 nor out/Image exists" >&2
+            exit 1
           fi
 
           cd AnyKernel3
-          ZIP_NAME="Sukuna-X6870-6.1-${{ inputs.root_manager }}-$(date +%Y%m%d).zip"
+          ZIP_NAME="Sukuna-X6870-6.1-${ROOT_MANAGER}-$(date +%Y%m%d).zip"
           zip -r9 "../$ZIP_NAME" . -x "*.git*" -x "*.github*" -x "*.md" -x "LICENSE"
           echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
 
